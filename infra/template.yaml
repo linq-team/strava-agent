@@ -1,0 +1,216 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Linq Strava Agent — Lambda (receiver + processor + scheduled reminder) + DynamoDB + SQS
+
+Parameters:
+  LinqApiToken:
+    Type: String
+    NoEcho: true
+    Description: Linq Blue API bearer token
+  AnthropicApiKey:
+    Type: String
+    NoEcho: true
+    Description: Claude API key
+  CredentialEncryptionKey:
+    Type: String
+    NoEcho: true
+    Description: 64-char hex key for AES-256-GCM credential encryption
+  LinqWebhookSigningSecret:
+    Type: String
+    NoEcho: true
+    Default: ''
+    Description: Linq webhook signing secret (HMAC-SHA256 verification of inbound webhooks)
+  LinqAgentBotNumbers:
+    Type: String
+    Default: ''
+    Description: Comma-separated bot phone numbers
+  AnthropicLayerArn:
+    Type: String
+    Description: ARN of a Lambda layer containing @anthropic-ai/sdk (build one with `npm run build:layer`)
+  StravaClientId:
+    Type: String
+    Default: ''
+    Description: Strava OAuth app client id (enables Connect-with-Strava + token refresh)
+  StravaClientSecret:
+    Type: String
+    NoEcho: true
+    Default: ''
+    Description: Strava OAuth app client secret
+  StravaAccessToken:
+    Type: String
+    NoEcho: true
+    Default: ''
+    Description: Single-operator Strava access token (demo mode — skips per-user onboarding)
+  StravaRefreshToken:
+    Type: String
+    NoEcho: true
+    Default: ''
+    Description: Single-operator Strava refresh token (for auto token refresh)
+  StravaMcpUrl:
+    Type: String
+    Default: ''
+    Description: Strava native MCP connector URL (optional)
+  AllowedSenders:
+    Type: String
+    Default: ''
+  IgnoredSenders:
+    Type: String
+    Default: ''
+
+Globals:
+  Function:
+    Runtime: nodejs20.x
+    Architectures: [arm64]
+    MemorySize: 256
+    Environment:
+      Variables:
+        NODE_ENV: production
+        DYNAMODB_TABLE: !Ref StravaTable
+        LINQ_API_TOKEN: !Ref LinqApiToken
+        ANTHROPIC_API_KEY: !Ref AnthropicApiKey
+        CREDENTIAL_ENCRYPTION_KEY: !Ref CredentialEncryptionKey
+        LINQ_WEBHOOK_SIGNING_SECRET: !Ref LinqWebhookSigningSecret
+        WEBHOOK_ENFORCE_SIGNATURE: 'true'
+        STRAVA_ATHLETE_QUOTA: '10'
+        LINQ_AGENT_BOT_NUMBERS: !Ref LinqAgentBotNumbers
+        STRAVA_CLIENT_ID: !Ref StravaClientId
+        STRAVA_CLIENT_SECRET: !Ref StravaClientSecret
+        STRAVA_ACCESS_TOKEN: !Ref StravaAccessToken
+        STRAVA_REFRESH_TOKEN: !Ref StravaRefreshToken
+        STRAVA_MCP_URL: !Ref StravaMcpUrl
+        ALLOWED_SENDERS: !Ref AllowedSenders
+        IGNORED_SENDERS: !Ref IgnoredSenders
+  HttpApi:
+    CorsConfiguration:
+      AllowOrigins: ['*']
+      AllowMethods: [GET, POST]
+      AllowHeaders: [Content-Type]
+
+Resources:
+
+  StravaTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: strava-agent
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: PK
+          AttributeType: S
+        - AttributeName: SK
+          AttributeType: S
+      KeySchema:
+        - AttributeName: PK
+          KeyType: HASH
+        - AttributeName: SK
+          KeyType: RANGE
+      TimeToLiveSpecification:
+        AttributeName: TTL
+        Enabled: true
+
+  MessageQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: strava-agent-messages.fifo
+      FifoQueue: true
+      ContentBasedDeduplication: false
+      VisibilityTimeout: 120
+      MessageRetentionPeriod: 3600
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt DeadLetterQueue.Arn
+        maxReceiveCount: 2
+
+  DeadLetterQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: strava-agent-dlq.fifo
+      FifoQueue: true
+      MessageRetentionPeriod: 1209600
+
+  ReceiverFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: strava-agent-receiver
+      Handler: receiver.handler
+      CodeUri: ../dist/handlers
+      Timeout: 10
+      MemorySize: 256
+      Layers:
+        - !Ref AnthropicLayerArn
+      Environment:
+        Variables:
+          SQS_QUEUE_URL: !Ref MessageQueue
+          # BASE_URL is derived at runtime from the request (avoids a circular dependency
+          # between the receiver and the HTTP API it serves).
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref StravaTable
+        - SQSSendMessagePolicy:
+            QueueName: !GetAtt MessageQueue.QueueName
+      Events:
+        CatchAll:
+          Type: HttpApi
+
+  ProcessorFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: strava-agent-processor
+      Handler: processor.handler
+      CodeUri: ../dist/handlers
+      Timeout: 60
+      MemorySize: 512
+      Layers:
+        - !Ref AnthropicLayerArn
+      Environment:
+        Variables:
+          BASE_URL: !Sub 'https://${ServerlessHttpApi}.execute-api.${AWS::Region}.amazonaws.com'
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref StravaTable
+      Events:
+        SQSTrigger:
+          Type: SQS
+          Properties:
+            Queue: !GetAtt MessageQueue.Arn
+            BatchSize: 1
+            FunctionResponseTypes:
+              - ReportBatchItemFailures
+
+  ReminderFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: strava-agent-reminder
+      Handler: reminder.handler
+      CodeUri: ../dist/handlers
+      Timeout: 120
+      MemorySize: 256
+      Layers:
+        - !Ref AnthropicLayerArn
+      Environment:
+        Variables:
+          BASE_URL: !Sub 'https://${ServerlessHttpApi}.execute-api.${AWS::Region}.amazonaws.com'
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref StravaTable
+      Events:
+        DailyNudge:
+          Type: Schedule
+          Properties:
+            # 8am Pacific (15:00 UTC) every day — "go for a run" nudge + recap
+            Schedule: cron(0 15 * * ? *)
+            Name: strava-agent-daily-nudge
+            Description: Daily run reminder + stats recap for subscribed athletes
+
+Outputs:
+  ApiUrl:
+    Description: API Gateway URL (use as Linq webhook URL — append /linq-webhook)
+    Value: !Sub 'https://${ServerlessHttpApi}.execute-api.${AWS::Region}.amazonaws.com'
+  ReceiverFunctionArn:
+    Value: !GetAtt ReceiverFunction.Arn
+  ProcessorFunctionArn:
+    Value: !GetAtt ProcessorFunction.Arn
+  ReminderFunctionArn:
+    Value: !GetAtt ReminderFunction.Arn
+  TableName:
+    Value: !Ref StravaTable
+  QueueUrl:
+    Value: !Ref MessageQueue

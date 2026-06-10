@@ -1,0 +1,43 @@
+{
+  "name": "linq-strava-agent",
+  "version": "1.0.0",
+  "description": "A Strava coaching agent accessible via iMessage. Tracks your runs, stats, and heart rate, and reminds you to lace up. Built on Linq Blue and Claude.",
+  "type": "module",
+  "main": "dist/index.js",
+  "author": "Linq Technologies Incorporated",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/linq-team/strava-agent.git"
+  },
+  "keywords": [
+    "linq", "strava", "running", "fitness", "heart-rate",
+    "imessage", "claude", "anthropic", "ai-agent", "typescript"
+  ],
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "build": "tsc",
+    "build:lambda": "node esbuild.config.mjs",
+    "build:layer": "bash scripts/build-layer.sh",
+    "build:all": "npm run build:lambda && npm run build:layer",
+    "start": "node dist/index.js",
+    "deploy": "npm run build:lambda && cd infra && sam deploy",
+    "deploy:guided": "npm run build:lambda && cd infra && sam deploy --guided"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^0.39.0",
+    "@aws-sdk/client-dynamodb": "^3.700.0",
+    "@aws-sdk/client-sqs": "^3.700.0",
+    "@aws-sdk/lib-dynamodb": "^3.700.0",
+    "dotenv": "^17.2.3",
+    "express": "^4.21.0"
+  },
+  "devDependencies": {
+    "@types/aws-lambda": "^8.10.145",
+    "@types/express": "^5.0.0",
+    "@types/node": "^22.0.0",
+    "esbuild": "^0.24.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.6.0"
+  }
+}

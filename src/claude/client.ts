@@ -16,7 +16,7 @@ import {
 
 const client = new Anthropic();
 
-const MODEL = 'claude-sonnet-4-20250514';
+const MODEL = 'claude-opus-4-8';
 const STRAVA_MCP_URL = process.env.STRAVA_MCP_URL || ''; // optional: Strava's native MCP connector
 
 const SYSTEM_PROMPT = `You are an upbeat AI running coach accessible via text message. You're powered by Claude (Anthropic) and connected to Strava.

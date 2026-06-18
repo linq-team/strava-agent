@@ -484,7 +484,7 @@ export async function chat(
 /** Short text-only completion to pair with an effect that had no text. */
 export async function getTextForEffect(effectName: string): Promise<string> {
   const response = await client.messages.create({
-    model: 'claude-haiku-4-5-20251001',
+    model: 'claude-opus-4-8',
     max_tokens: 100,
     messages: [{ role: 'user', content: `Write a very short, fun message (under 10 words) to send with a ${effectName} iMessage effect for a runner. Just the message.` }],
   });
